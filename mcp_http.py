@@ -36,8 +36,7 @@ def main():
     app = build_app(Config(password=password, character="agent", inbox=False, eager_bind=False))
     http = app.streamable_http_app(
         json_response=True,
-        session_idle_timeout=120,
-        max_sessions=1,
+        stateless_http=True,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     http.add_middleware(BearerAuth, token=token)
