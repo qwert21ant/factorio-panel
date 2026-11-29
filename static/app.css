@@ -104,3 +104,7 @@ dialog label[hidden] { display: none; }
 .danger { color: var(--error); }
 .primary.danger-fill { background: #ef9c8d; }
 .primary.danger-fill:hover:not(:disabled) { background: var(--error); }
+
+.agent-row { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; border-top: 1px solid var(--line); padding-top: 10px; }
+.agent-mode { color: var(--muted); font-size: 13px; }
+.agent-toggle[aria-checked="true"] { color: var(--mint); border-color: var(--mint); }

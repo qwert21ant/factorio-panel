@@ -110,7 +110,22 @@ function renderWorlds(state) {
     const body = element("div", "", "world-body");
     const main = element("div", "", "world-main");
     main.append(metadataFor(world.save), actionsFor(world.name, "world", world.save, active && state.online));
-    body.append(main,
+    const agent = element("div", "", "agent-row");
+    const toggle = element("button", "Агент MCP", "outline agent-toggle");
+    toggle.type = "button";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-checked", String(world.agentEnabled));
+    toggle.addEventListener("click", () => openDialog("agent", {
+      world: world.name, enabled: !world.agentEnabled, active,
+    }));
+    const mode = element("span", world.agentEnabled ? "Включён" : "Выключен", "agent-mode");
+    agent.append(toggle, mode);
+    if (world.agentEnabled) {
+      const mod = element("a", "Скачать мод для клиента", "download");
+      mod.href = "/agent-mod.zip";
+      agent.append(mod);
+    }
+    body.append(main, agent,
       ...fileSection("Чекпоинты", world.name, "checkpoint", world.checkpoints),
       ...fileSection("Автосейвы Factorio", world.name, "autosave", world.autosaves));
     group.append(heading, body);
@@ -128,7 +143,7 @@ function syncControls() {
   byId("clear-password").disabled = busy || !current?.passwordSet;
   byId("game-password").disabled = busy || !current || byId("clear-password").checked;
   byId("password-form").querySelector("button").disabled = busy || !current;
-  document.querySelectorAll(".file-actions button").forEach(button => { button.disabled = busy; });
+  document.querySelectorAll(".file-actions button, .agent-toggle").forEach(button => { button.disabled = busy; });
 }
 
 function render(state) {
@@ -151,7 +166,7 @@ async function change(action, body) {
   if (busy) return;
   busy = true;
   syncControls();
-  show(["switch", "restore", "password"].includes(action)
+  show((["switch", "restore", "password"].includes(action) || (action === "agent" && body.active))
     ? "Сохраняем игру и перезапускаем сервер…" : "Выполняется…");
   try {
     const result = await request("/api/" + action, body);
@@ -171,10 +186,11 @@ function openDialog(action, target) {
   confirmation = {action, target, world: current.active};
   const switching = action === "switch" || action === "restore";
   const deleting = action === "delete";
-  const needsName = !switching && !deleting;
+  const needsName = !switching && !deleting && action !== "agent";
   const labels = {
     checkpoint: "Сделать чекпоинт",
     create: "Создать мир",
+    agent: target?.enabled ? "Включить агента MCP" : "Выключить агента MCP",
     delete: target?.kind === "autosave" ? "Удалить автосейв" : "Удалить чекпоинт",
     switch: "Загрузить мир",
     restore: target?.kind === "autosave" ? "Восстановить автосейв" : "Восстановить чекпоинт",
@@ -188,6 +204,13 @@ function openDialog(action, target) {
       : target.world + ". Текущий мир сохранится перед переключением.") + " Игрокам нужно будет подключиться заново."
     : deleting ? target.name + " будет окончательно удалён из мира " + target.world + "."
       : "Используй латинские буквы, цифры, дефис или подчёркивание.";
+  if (action === "agent") {
+    const details = target.enabled
+      ? "При первом включении панель сохранит чекпоинт. Для входа в этот мир понадобится мод Factorio MCP."
+      : "Персонаж агента и данные мода могут пропасть после сохранения мира без мода.";
+    byId("dialog-detail").textContent = target.world + ". " + details +
+      (target.active ? " Игра сохранится и перезапустится." : " Настройка применится при загрузке мира.");
+  }
   nameInput.hidden = !needsName;
   nameInput.required = needsName;
   byId("name-label").hidden = !needsName;

@@ -23,6 +23,7 @@ ROOT = Path("/factorio")
 INSTALL = Path("/opt/factorio")
 BINARY = INSTALL / "bin/x64/factorio"
 STATIC = Path(__file__).with_name("static")
+AGENT_MOD = Path(__file__).with_name("factorio-mcp_0.2.22.zip")
 RCON_PORT = 27015
 SAVE_TIMEOUT = 90
 START_TIMEOUT = 90
@@ -112,6 +113,7 @@ class Game:
     def __init__(self):
         self.lock = threading.RLock()
         self.process = None
+        self.agent_profile = None
         self.error = ""
         self.next_retry = 0
         self.worlds = ROOT / "worlds"
@@ -207,14 +209,35 @@ class Game:
     def command(self, command):
         return rcon(command, self.rcon_password.read_text().strip())
 
-    def start(self, path):
+    def agent_enabled(self, world):
+        return world in self.state.get("agent_worlds", [])
+
+    def prepare_agent_profile(self):
+        self.agent_profile = tempfile.TemporaryDirectory(prefix="factorio-agent-")
+        profile = Path(self.agent_profile.name)
+        mods = profile / "mods"
+        shutil.copytree(self.mods, mods, ignore=shutil.ignore_patterns("factorio-mcp", "factorio-mcp_*"))
+        shutil.copyfile(AGENT_MOD, mods / AGENT_MOD.name)
+        modlist = json.loads((mods / "mod-list.json").read_text())
+        modlist["mods"] = [mod for mod in modlist["mods"] if mod["name"] != "factorio-mcp"]
+        modlist["mods"].append({"name": "factorio-mcp", "enabled": True})
+        write_json(mods / "mod-list.json", modlist)
+        settings = profile / "server-settings.json"
+        base = json.loads(self.settings.read_text())
+        commands = "admins-only" if base.get("allow_commands") == "false" else base.get("allow_commands", "admins-only")
+        write_json(settings, base | {"auto_pause": False, "allow_commands": commands}, private=True)
+        return mods, settings
+
+    def start(self, path, agent=None):
         if not is_save(path):
             raise PanelError(f"Не удалось прочитать {path.name}. Выбери другой сейв.")
         config = self.config / "panel-factorio.ini"
         config.write_text(self.config_file(path.parent.parent))
+        enabled = self.agent_enabled(path.parent.parent.name) if agent is None else agent
+        mods, settings = self.prepare_agent_profile() if enabled else (self.mods, self.settings)
         args = [
             str(BINARY), "--config", str(config), "--start-server", str(path),
-            "--mod-directory", str(self.mods), "--server-settings", str(self.settings),
+            "--mod-directory", str(mods), "--server-settings", str(settings),
             "--server-id", str(self.config / "server-id.json"),
             "--server-adminlist", str(self.config / "server-adminlist.json"),
             "--server-banlist", str(self.config / "server-banlist.json"),
@@ -243,6 +266,9 @@ class Game:
                 self.process.kill()
                 self.process.wait()
         self.process = None
+        if self.agent_profile is not None:
+            self.agent_profile.cleanup()
+            self.agent_profile = None
 
     def save_to(self, destination):
         if not self.healthy():
@@ -361,6 +387,40 @@ class Game:
                 self.resume(previous, exc)
         return world
 
+    def change_agent(self, world, enabled):
+        if type(enabled) is not bool:
+            raise PanelError("Некорректная настройка агента.")
+        path = self.lookup(world, "world")
+        if self.agent_enabled(world) == enabled:
+            return
+        if enabled and not AGENT_MOD.is_file():
+            raise PanelError("Мод Factorio MCP недоступен в образе панели.")
+
+        active = world == self.state["active"]
+        if active and self.healthy():
+            self.save_to(path)
+        if enabled:
+            checkpoint = self.world(world) / "checkpoints" / "before-agent-mcp.zip"
+            if not checkpoint.exists():
+                copy_save(path, checkpoint)
+
+        worlds = set(self.state.get("agent_worlds", []))
+        if enabled:
+            worlds.add(world)
+        else:
+            worlds.remove(world)
+        if not active:
+            self.update(agent_worlds=sorted(worlds))
+            return
+
+        self.stop()
+        try:
+            self.start(path, agent=enabled)
+            self.update(agent_worlds=sorted(worlds))
+        except (OSError, PanelError) as exc:
+            self.stop()
+            self.resume(world, exc)
+
     def change_password(self, password):
         if not isinstance(password, str) or len(password) > 128 or (
                 password and (not password.isprintable() or not password.strip())):
@@ -420,7 +480,7 @@ class Game:
         for name in self.world_names():
             path = self.world_save(name)
             worlds.append({
-                "name": name, "save": info(path),
+                "name": name, "save": info(path), "agentEnabled": self.agent_enabled(name),
                 "autosaves": [info(p) for p in self.files(path.parent) if AUTOSAVE.fullmatch(p.name)],
                 "checkpoints": [info(p) for p in self.files(path.parent.parent / "checkpoints")],
             })
@@ -487,6 +547,12 @@ class Handler(BaseHTTPRequestHandler):
                 payload = (STATIC / filename).read_bytes()
                 self.send_content(200, content_type, len(payload))
                 self.wfile.write(payload)
+            elif url.path == "/agent-mod.zip" and AGENT_MOD.is_file():
+                payload = AGENT_MOD.read_bytes()
+                self.send_content(200, "application/zip", len(payload), {
+                    "Content-Disposition": f'attachment; filename="{AGENT_MOD.name}"',
+                })
+                self.wfile.write(payload)
             elif url.path == "/api/state":
                 with game.lock:
                     data = game.overview()
@@ -542,6 +608,10 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.path == "/api/delete":
                     game.delete_snapshot(payload.get("world"), payload.get("kind"), name, payload.get("revision"))
                     message = f"Сейв {name} удалён."
+                elif self.path == "/api/agent":
+                    enabled = payload.get("enabled")
+                    game.change_agent(payload.get("world"), enabled)
+                    message = "Мод MCP включён." if enabled else "Мод MCP выключен."
                 elif self.path == "/api/password":
                     game.change_password(payload.get("password"))
                     message = "Игровой пароль обновлён."
