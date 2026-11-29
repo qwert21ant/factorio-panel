@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Factorio · Сейвы</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="frame topbar-inner">
+      <span class="brand"><span class="mark" aria-hidden="true"></span>Factorio</span>
+      <span class="topline">Управление сервером</span>
+    </div>
+  </header>
+  <main class="frame">
+    <section class="live" aria-labelledby="live-title">
+      <div>
+        <h1 id="live-title">Активный мир</h1>
+        <p id="active" class="world-name">—</p>
+        <p id="health" class="health" role="status">Подключение к серверу…</p>
+      </div>
+      <button id="checkpoint" class="primary" type="button" disabled>Сделать чекпоинт</button>
+    </section>
+
+    <p id="notice" class="notice" aria-live="polite" hidden></p>
+    <div class="workspace">
+      <div class="library">
+        <section aria-labelledby="world-title">
+          <header class="section-title">
+            <h2 id="world-title">Миры</h2>
+            <button id="create" class="outline" type="button">Новый мир</button>
+          </header>
+          <ul id="worlds" class="files" aria-label="Миры"></ul>
+        </section>
+        <section aria-labelledby="backup-title">
+          <header class="section-title">
+            <h2 id="backup-title">Чекпоинты</h2>
+          </header>
+          <ul id="backups" class="files" aria-label="Чекпоинты"></ul>
+        </section>
+      </div>
+
+      <aside aria-labelledby="schedule-title">
+        <h2 id="schedule-title">Автобэкапы</h2>
+        <form id="schedule">
+          <label class="toggle-row"><input id="enabled" type="checkbox"> По расписанию</label>
+          <div class="settings">
+            <label for="interval">Интервал, мин.</label>
+            <input id="interval" type="number" value="60" min="1" max="10080" required>
+            <label for="keep">Хранить копий</label>
+            <input id="keep" type="number" value="8" min="1" max="100" required>
+          </div>
+          <button class="outline" type="submit">Сохранить расписание</button>
+        </form>
+        <p class="hint">Лимит применяется только к автобэкапам. Ручные чекпоинты хранятся отдельно.</p>
+      </aside>
+    </div>
+  </main>
+
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form method="dialog" id="dialog-form">
+      <h2 id="dialog-title"></h2>
+      <p id="dialog-detail" class="hint"></p>
+      <label id="name-label" for="name">Имя</label>
+      <input id="name" type="text" maxlength="48" pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,47}" autocomplete="off">
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="outline" formnovalidate>Отмена</button>
+        <button id="confirm" type="submit" value="confirm" class="primary"></button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
