@@ -54,6 +54,14 @@ function actionsFor(world, kind, file, active) {
       {world, kind, name: file.name}));
     actions.append(button);
   }
+  if (kind !== "world") {
+    const remove = element("button", "Удалить", "outline danger");
+    remove.type = "button";
+    remove.setAttribute("aria-label", "Удалить " + file.name);
+    remove.addEventListener("click", () => openDialog("delete",
+      {world, kind, name: file.name, revision: file.revision}));
+    actions.append(remove);
+  }
   return actions;
 }
 
@@ -162,27 +170,32 @@ async function change(action, body) {
 function openDialog(action, target) {
   confirmation = {action, target, world: current.active};
   const switching = action === "switch" || action === "restore";
+  const deleting = action === "delete";
+  const needsName = !switching && !deleting;
   const labels = {
     checkpoint: "Сделать чекпоинт",
     create: "Создать мир",
+    delete: target?.kind === "autosave" ? "Удалить автосейв" : "Удалить чекпоинт",
     switch: "Загрузить мир",
     restore: target?.kind === "autosave" ? "Восстановить автосейв" : "Восстановить чекпоинт",
   };
   byId("dialog-title").textContent = labels[action];
   byId("confirm").textContent = labels[action];
+  byId("confirm").classList.toggle("danger-fill", deleting);
   byId("dialog-detail").textContent = switching
     ? (action === "restore"
       ? target.name + " → " + target.world + ". Панель сохранит чекпоинт перед восстановлением."
       : target.world + ". Текущий мир сохранится перед переключением.") + " Игрокам нужно будет подключиться заново."
-    : "Используй латинские буквы, цифры, дефис или подчёркивание.";
-  nameInput.hidden = switching;
-  nameInput.required = !switching;
-  byId("name-label").hidden = switching;
+    : deleting ? target.name + " будет окончательно удалён из мира " + target.world + "."
+      : "Используй латинские буквы, цифры, дефис или подчёркивание.";
+  nameInput.hidden = !needsName;
+  nameInput.required = needsName;
+  byId("name-label").hidden = !needsName;
   nameInput.value = action === "checkpoint"
     ? "checkpoint-" + new Date().toISOString().slice(0, 19).replace("T", "-").replaceAll(":", "")
     : "";
   dialog.showModal();
-  if (!switching) { nameInput.focus(); nameInput.select(); }
+  if (needsName) { nameInput.focus(); nameInput.select(); }
 }
 
 byId("checkpoint").addEventListener("click", () => openDialog("checkpoint"));

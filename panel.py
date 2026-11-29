@@ -28,7 +28,7 @@ SAVE_TIMEOUT = 90
 START_TIMEOUT = 90
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}")
 AUTOSAVE = re.compile(r"_autosave[0-9]+\.zip")
-DEFAULT_STATE = {"schema": 1, "active": None, "interval": 0, "keep": 8, "last_auto": {}}
+DEFAULT_STATE = {"active": None, "interval": 0, "keep": 8, "last_auto": {}}
 DLC = ["base", "elevated-rails", "quality", "space-age"]
 STOPPING = threading.Event()
 
@@ -140,8 +140,11 @@ class Game:
         self.state = DEFAULT_STATE.copy()
         if self.state_path.exists():
             self.state.update(json.loads(self.state_path.read_text()))
-        if self.state["schema"] < 2:
-            self.import_legacy()
+        else:
+            worlds = self.world_names()
+            if not worlds:
+                self.create("default")
+            self.update(active="default" if "default" in worlds or not worlds else worlds[0])
 
     def update(self, **changes):
         state = self.state | changes
@@ -169,84 +172,31 @@ class Game:
         return sorted(path.name for path in self.worlds.iterdir()
                       if NAME.fullmatch(path.name) and self.world_save(path.name).is_file())
 
-    def lookup(self, world, kind, name=None):
-        if kind == "world":
-            path = self.world_save(world)
-        elif (kind in ("checkpoint", "autosave") and isinstance(name, str)
-              and Path(name).name == name and name.endswith(".zip")
-              and not name.endswith(".tmp.zip") and not name.startswith(".panel-")):
-            folder = self.world(world) / ("checkpoints" if kind == "checkpoint" else "saves")
-            path = folder / name
-            if kind == "autosave" and not AUTOSAVE.fullmatch(name):
-                raise PanelError("Некорректное имя автосейва.")
-        else:
+    def snapshot_path(self, world, kind, name):
+        if (kind not in ("checkpoint", "autosave") or not isinstance(name, str)
+                or Path(name).name != name or not name.endswith(".zip")
+                or name.endswith(".tmp.zip") or name.startswith(".panel-")
+                or (kind == "autosave" and not AUTOSAVE.fullmatch(name))):
             raise PanelError("Некорректное имя сейва.")
+        folder = self.world(world) / ("checkpoints" if kind == "checkpoint" else "saves")
+        return folder / name
+
+    def lookup(self, world, kind, name=None):
+        path = self.world_save(world) if kind == "world" else self.snapshot_path(world, kind, name)
         if path.is_symlink() or not is_save(path):
             raise PanelError("Сейв отсутствует или ZIP повреждён.")
         return path
 
+    def delete_snapshot(self, world, kind, name, revision):
+        path = self.snapshot_path(world, kind, name)
+        if path.is_symlink() or not path.is_file():
+            raise PanelError("Сейв уже отсутствует.")
+        if str(path.stat().st_mtime_ns) != revision:
+            raise PanelError("Сейв изменился. Обнови список и проверь, какой файл удаляешь.")
+        path.unlink()
+
     def active(self):
         return self.world_save(self.state["active"])
-
-    def import_legacy(self):
-        manifest_path = ROOT / "world-migration.json"
-        legacy_saves, legacy_backups = ROOT / "saves", ROOT / "backups"
-        if manifest_path.exists():
-            manifest = json.loads(manifest_path.read_text())
-        else:
-            saves = {path.name: path for path in self.files(legacy_saves)}
-            active = self.state["active"] or os.environ.get("INITIAL_SAVE", "")
-            if active and active not in saves:
-                raise PanelError("Исходный сейв для миграции отсутствует.")
-            active = active or next((name for name, path in saves.items() if is_save(path)), None)
-            if active is None:
-                if not self.world_save("default").exists():
-                    self.create("default")
-                self.update(schema=2, active="default", last_auto={})
-                return
-
-            manifest = {"worlds": {}, "active": None}
-            for name, path in saves.items():
-                if (AUTOSAVE.fullmatch(name) and name != active) or not is_save(path):
-                    continue
-                base = re.sub(r"[^a-zA-Z0-9_-]", "-", path.stem).lstrip("-_")[:40] or "world"
-                world = base
-                index = 2
-                while world in manifest["worlds"]:
-                    world = f"{base}-{index}"
-                    index += 1
-                manifest["worlds"][world] = {"save": name}
-                if name == active:
-                    manifest["active"] = world
-
-        if manifest["active"] not in manifest["worlds"]:
-            raise PanelError("В миграции не указан активный мир.")
-
-        def source(folder, name):
-            if not isinstance(name, str) or Path(name).name != name or not name.endswith(".zip"):
-                raise PanelError("Некорректный путь в плане миграции.")
-            path = folder / name
-            if path.is_symlink() or not is_save(path):
-                raise PanelError(f"Не удалось перенести {name}.")
-            return path
-
-        for world, spec in manifest["worlds"].items():
-            root = self.world(world)
-            saves = root / "saves"
-            checkpoints = root / "checkpoints"
-            saves.mkdir(parents=True, exist_ok=True)
-            checkpoints.mkdir(exist_ok=True)
-            folder = legacy_backups if spec.get("from_backup") else legacy_saves
-            copy_save(source(folder, spec["save"]), self.world_save(world))
-            for name in spec.get("autosaves", []):
-                if not AUTOSAVE.fullmatch(name):
-                    raise PanelError("Некорректный слот автосейва в плане миграции.")
-                copy_save(source(legacy_saves, name), saves / name)
-            for name in spec.get("checkpoints", []):
-                copy_save(source(legacy_backups, name), checkpoints / name)
-            for name in spec.get("historical_saves", []):
-                copy_save(source(legacy_saves, name), checkpoints / name)
-        self.update(schema=2, active=manifest["active"], last_auto={})
 
     def healthy(self):
         return self.process is not None and self.process.poll() is None
@@ -464,7 +414,7 @@ class Game:
         def info(path):
             stat = path.stat()
             return {"name": path.name, "bytes": stat.st_size, "modified": stat.st_mtime,
-                    "automatic": path.name.startswith(".auto-")}
+                    "revision": str(stat.st_mtime_ns), "automatic": path.name.startswith(".auto-")}
 
         worlds = []
         for name in self.world_names():
@@ -589,6 +539,9 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.path == "/api/restore":
                     world = game.restore(payload.get("world"), payload.get("kind"), name)
                     message = f"Сейв {name} восстановлен в мире {world}."
+                elif self.path == "/api/delete":
+                    game.delete_snapshot(payload.get("world"), payload.get("kind"), name, payload.get("revision"))
+                    message = f"Сейв {name} удалён."
                 elif self.path == "/api/password":
                     game.change_password(payload.get("password"))
                     message = "Игровой пароль обновлён."
