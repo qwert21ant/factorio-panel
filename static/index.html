@@ -33,17 +33,12 @@
             <h2 id="world-title">Миры</h2>
             <button id="create" class="outline" type="button">Новый мир</button>
           </header>
-          <ul id="worlds" class="files" aria-label="Миры"></ul>
-        </section>
-        <section aria-labelledby="backup-title">
-          <header class="section-title">
-            <h2 id="backup-title">Чекпоинты</h2>
-          </header>
-          <ul id="backups" class="files" aria-label="Чекпоинты"></ul>
+          <div id="worlds"></div>
         </section>
       </div>
 
-      <aside aria-labelledby="schedule-title">
+      <aside>
+        <section aria-labelledby="schedule-title">
         <h2 id="schedule-title">Автобэкапы</h2>
         <form id="schedule">
           <label class="toggle-row"><input id="enabled" type="checkbox"> По расписанию</label>
@@ -55,7 +50,19 @@
           </div>
           <button class="outline" type="submit">Сохранить расписание</button>
         </form>
-        <p class="hint">Лимит применяется только к автобэкапам. Ручные чекпоинты хранятся отдельно.</p>
+        <p class="hint">Автобэкапы делаются для активного мира. Лимит копий применяется к каждому миру отдельно.</p>
+        </section>
+        <section class="password-section" aria-labelledby="password-title">
+          <h2 id="password-title">Игровой пароль</h2>
+          <p id="password-status" class="hint"></p>
+          <form id="password-form">
+            <label for="game-password">Новый пароль</label>
+            <input id="game-password" type="password" autocomplete="new-password" maxlength="128" required>
+            <label class="toggle-row"><input id="clear-password" type="checkbox"> Убрать пароль</label>
+            <button class="outline" type="submit">Сохранить пароль</button>
+          </form>
+          <p class="hint">При смене пароля игра сохранится и перезапустится. Игрокам нужно будет подключиться заново.</p>
+        </section>
       </aside>
     </div>
   </main>

@@ -85,3 +85,17 @@ dialog label[hidden] { display: none; }
   .files li { align-items: start; flex-direction: column; gap: 5px; }
   .file-actions { margin-left: -11px; }
 }
+
+.world-group { border: 1px solid var(--line); border-top: 2px solid #556578; }
+.world-group + .world-group { margin-top: 14px; }
+.world-group[data-active="true"] { border-top-color: var(--amber); }
+.world-group summary { cursor: pointer; padding: 15px 16px; background: var(--panel); overflow-wrap: anywhere; }
+.world-group summary strong { font: 650 16px var(--mono); margin-inline: 7px 10px; }
+.world-group summary span { color: var(--muted); font-size: 13px; }
+.world-group[data-active="true"] summary span { color: var(--mint); }
+.world-body { padding: 0 16px 16px; }
+.world-main { display: flex; justify-content: space-between; align-items: center; padding-block: 12px; gap: 8px; flex-wrap: wrap; }
+.world-body h3 { font-size: 15px; margin: 16px 0 7px; }
+.password-section { margin-top: 24px; padding-top: 22px; border-top: 1px solid var(--line); }
+#password-form { display: grid; gap: 10px; margin-top: 13px; }
+#password-form button { justify-self: start; }

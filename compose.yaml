@@ -9,7 +9,6 @@ services:
       - "${GAME_BIND:-0.0.0.0}:${GAME_PORT:-34197}:34197/udp"
     environment:
       PANEL_PASSWORD: "${PANEL_PASSWORD:?Set PANEL_PASSWORD in .env}"
-      GAME_PASSWORD: "${GAME_PASSWORD:-}"
       INITIAL_SAVE: "${INITIAL_SAVE:-}"
     volumes:
       - "${FACTORIO_DATA:-factorio-data}:/factorio"

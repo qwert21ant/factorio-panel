@@ -27,7 +27,8 @@ RCON_PORT = 27015
 SAVE_TIMEOUT = 90
 START_TIMEOUT = 90
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}")
-DEFAULT_STATE = {"active": None, "interval": 0, "keep": 8, "last_auto": None}
+AUTOSAVE = re.compile(r"_autosave[0-9]+\.zip")
+DEFAULT_STATE = {"schema": 1, "active": None, "interval": 0, "keep": 8, "last_auto": {}}
 DLC = ["base", "elevated-rails", "quality", "space-age"]
 STOPPING = threading.Event()
 
@@ -49,6 +50,20 @@ def write_json(path, data, private=False):
             temp.replace(path)
         finally:
             temp.unlink(missing_ok=True)
+
+
+def stamp():
+    return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
+
+
+def copy_save(source, destination):
+    with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".panel-", delete=False) as output:
+        staged = Path(output.name)
+    try:
+        shutil.copy2(source, staged)
+        staged.replace(destination)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def is_save(path):
@@ -99,23 +114,19 @@ class Game:
         self.process = None
         self.error = ""
         self.next_retry = 0
-        self.saves = ROOT / "saves"
-        self.backups = ROOT / "backups"
+        self.worlds = ROOT / "worlds"
         self.config = ROOT / "config"
         self.mods = ROOT / "mods"
         self.state_path = ROOT / "panel.json"
 
-        for directory in (self.saves, self.backups, self.config, self.mods):
+        for directory in (self.worlds, self.config, self.mods):
             directory.mkdir(exist_ok=True)
 
         self.settings = self.config / "server-settings.json"
         if not self.settings.exists():
-            password = os.environ.get("GAME_PASSWORD", "")
-            if not password:
-                raise PanelError("Задай GAME_PASSWORD для нового сервера.")
             settings = json.loads((INSTALL / "data/server-settings.example.json").read_text())
             settings.update(name="Factorio", visibility={"public": False, "lan": False},
-                            game_password=password)
+                            game_password=secrets.token_hex(24))
             write_json(self.settings, settings, private=True)
 
         self.rcon_password = self.config / "rconpw"
@@ -129,17 +140,8 @@ class Game:
         self.state = DEFAULT_STATE.copy()
         if self.state_path.exists():
             self.state.update(json.loads(self.state_path.read_text()))
-        else:
-            requested = os.environ.get("INITIAL_SAVE", "")
-            if requested:
-                world = self.lookup("world", requested)
-            else:
-                world = next((path for path in self.files(self.saves) if is_save(path)), None)
-                if world is None:
-                    world = self.create("default")
-            if world.name.startswith("_autosave"):
-                world = self.clone_to_world(world)
-            self.update(active=world.name)
+        if self.state["schema"] < 2:
+            self.import_legacy()
 
     def update(self, **changes):
         state = self.state | changes
@@ -155,17 +157,96 @@ class Game:
             reverse=True,
         )
 
-    def lookup(self, kind, name):
-        if kind not in ("world", "backup") or not isinstance(name, str) or Path(name).name != name:
+    def world(self, name):
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            raise PanelError("Некорректное имя мира.")
+        return self.worlds / name
+
+    def world_save(self, name):
+        return self.world(name) / "saves" / "world.zip"
+
+    def world_names(self):
+        return sorted(path.name for path in self.worlds.iterdir()
+                      if NAME.fullmatch(path.name) and self.world_save(path.name).is_file())
+
+    def lookup(self, world, kind, name=None):
+        if kind == "world":
+            path = self.world_save(world)
+        elif (kind in ("checkpoint", "autosave") and isinstance(name, str)
+              and Path(name).name == name and name.endswith(".zip")
+              and not name.endswith(".tmp.zip") and not name.startswith(".panel-")):
+            folder = self.world(world) / ("checkpoints" if kind == "checkpoint" else "saves")
+            path = folder / name
+            if kind == "autosave" and not AUTOSAVE.fullmatch(name):
+                raise PanelError("Некорректное имя автосейва.")
+        else:
             raise PanelError("Некорректное имя сейва.")
-        folder = self.saves if kind == "world" else self.backups
-        path = folder / name
-        if path not in self.files(folder) or not is_save(path):
+        if path.is_symlink() or not is_save(path):
             raise PanelError("Сейв отсутствует или ZIP повреждён.")
         return path
 
     def active(self):
-        return self.saves / self.state["active"]
+        return self.world_save(self.state["active"])
+
+    def import_legacy(self):
+        manifest_path = ROOT / "world-migration.json"
+        legacy_saves, legacy_backups = ROOT / "saves", ROOT / "backups"
+        if manifest_path.exists():
+            manifest = json.loads(manifest_path.read_text())
+        else:
+            saves = {path.name: path for path in self.files(legacy_saves)}
+            active = self.state["active"] or os.environ.get("INITIAL_SAVE", "")
+            if active and active not in saves:
+                raise PanelError("Исходный сейв для миграции отсутствует.")
+            active = active or next((name for name, path in saves.items() if is_save(path)), None)
+            if active is None:
+                if not self.world_save("default").exists():
+                    self.create("default")
+                self.update(schema=2, active="default", last_auto={})
+                return
+
+            manifest = {"worlds": {}, "active": None}
+            for name, path in saves.items():
+                if (AUTOSAVE.fullmatch(name) and name != active) or not is_save(path):
+                    continue
+                base = re.sub(r"[^a-zA-Z0-9_-]", "-", path.stem).lstrip("-_")[:40] or "world"
+                world = base
+                index = 2
+                while world in manifest["worlds"]:
+                    world = f"{base}-{index}"
+                    index += 1
+                manifest["worlds"][world] = {"save": name}
+                if name == active:
+                    manifest["active"] = world
+
+        if manifest["active"] not in manifest["worlds"]:
+            raise PanelError("В миграции не указан активный мир.")
+
+        def source(folder, name):
+            if not isinstance(name, str) or Path(name).name != name or not name.endswith(".zip"):
+                raise PanelError("Некорректный путь в плане миграции.")
+            path = folder / name
+            if path.is_symlink() or not is_save(path):
+                raise PanelError(f"Не удалось перенести {name}.")
+            return path
+
+        for world, spec in manifest["worlds"].items():
+            root = self.world(world)
+            saves = root / "saves"
+            checkpoints = root / "checkpoints"
+            saves.mkdir(parents=True, exist_ok=True)
+            checkpoints.mkdir(exist_ok=True)
+            folder = legacy_backups if spec.get("from_backup") else legacy_saves
+            copy_save(source(folder, spec["save"]), self.world_save(world))
+            for name in spec.get("autosaves", []):
+                if not AUTOSAVE.fullmatch(name):
+                    raise PanelError("Некорректный слот автосейва в плане миграции.")
+                copy_save(source(legacy_saves, name), saves / name)
+            for name in spec.get("checkpoints", []):
+                copy_save(source(legacy_backups, name), checkpoints / name)
+            for name in spec.get("historical_saves", []):
+                copy_save(source(legacy_saves, name), checkpoints / name)
+        self.update(schema=2, active=manifest["active"], last_auto={})
 
     def healthy(self):
         return self.process is not None and self.process.poll() is None
@@ -180,7 +261,7 @@ class Game:
         if not is_save(path):
             raise PanelError(f"Не удалось прочитать {path.name}. Выбери другой сейв.")
         config = self.config / "panel-factorio.ini"
-        config.write_text(self.config_file(ROOT))
+        config.write_text(self.config_file(path.parent.parent))
         args = [
             str(BINARY), "--config", str(config), "--start-server", str(path),
             "--mod-directory", str(self.mods), "--server-settings", str(self.settings),
@@ -217,7 +298,7 @@ class Game:
         if not self.healthy():
             raise PanelError("Factorio остановлен. Сохранение недоступно.")
         name = ".panel-" + secrets.token_hex(12)
-        staging = self.saves / f"{name}.zip"
+        staging = self.active().parent / f"{name}.zip"
         self.command(f"/save {name}")
         deadline = time.monotonic() + SAVE_TIMEOUT
         while time.monotonic() < deadline and self.healthy():
@@ -229,10 +310,13 @@ class Game:
             time.sleep(0.25)
         raise PanelError("Factorio не закончил запись сейва.")
 
-    def checkpoint(self, name):
+    def checkpoint(self, world, name):
+        if world != self.state["active"]:
+            raise PanelError("Активный мир сменился. Обнови список и повтори сохранение.")
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise PanelError("Имя должно содержать 1–48 латинских букв, цифр, дефисов или подчёркиваний.")
-        path = self.backups / f"{name}.zip"
+        folder = self.world(world) / "checkpoints"
+        path = folder / f"{name}.zip"
         if path.exists():
             raise PanelError("Чекпоинт с таким именем уже существует.")
         self.save_to(path)
@@ -241,16 +325,16 @@ class Game:
     def create(self, name):
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise PanelError("Имя должно содержать 1–48 латинских букв, цифр, дефисов или подчёркиваний.")
-        path = self.saves / f"{name}.zip"
+        path = self.world_save(name)
         if path.exists():
             raise PanelError("Мир с таким именем уже существует.")
-        with tempfile.TemporaryDirectory(prefix=".create-", dir=self.saves) as temp:
+        with tempfile.TemporaryDirectory(prefix=".create-", dir=self.worlds) as temp:
             work = Path(temp)
             config = work / "config.ini"
             config.write_text(self.config_file(work))
             mods = work / "mods"
             shutil.copytree(self.mods, mods)
-            staged = work / path.name
+            staged = work / f"{name}.zip"
             args = [str(BINARY), "--config", str(config), "--mod-directory", str(mods),
                     "--create", str(staged)]
             for option in ("map-gen-settings", "map-settings"):
@@ -263,47 +347,96 @@ class Game:
                 raise PanelError("Не удалось создать мир. Подробности в журнале Docker.") from exc
             if not is_save(staged):
                 raise PanelError("Factorio не записал файл нового мира.")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            (path.parent.parent / "checkpoints").mkdir(exist_ok=True)
             staged.replace(path)
-        return path
+        return name
 
-    def clone_to_world(self, source):
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        target = self.saves / f"restored-{stamp}-{secrets.token_hex(3)}.zip"
-        with tempfile.NamedTemporaryFile(dir=self.saves, prefix=".panel-") as temp:
-            shutil.copyfile(source, temp.name)
-            os.link(temp.name, target)
-        return target
+    def resume(self, world, original_error):
+        if STOPPING.is_set():
+            raise original_error
+        try:
+            self.start(self.world_save(world))
+        except (OSError, PanelError) as recovery:
+            self.error = str(recovery)
+            raise PanelError(f"{original_error} Не удалось вернуть прежний мир: {recovery}") from original_error
+        raise PanelError(f"{original_error} Прежний мир снова запущен.") from original_error
 
-    def switch(self, kind, name):
-        source = self.lookup(kind, name)
-        previous = self.active()
-        if source == previous and self.healthy():
-            return previous.name
+    def switch(self, world):
+        target = self.lookup(world, "world")
+        previous = self.state["active"]
+        if world == previous and self.healthy():
+            return world
         if self.healthy():
-            self.save_to(previous)
-        target = self.clone_to_world(source) if kind == "backup" or name.startswith("_autosave") else source
+            self.save_to(self.active())
         self.stop()
         try:
             self.start(target)
-            self.update(active=target.name)
+            self.record_activation(world)
         except (OSError, PanelError) as exc:
             self.stop()
-            if STOPPING.is_set():
-                raise
+            self.resume(previous, exc)
+        return world
+
+    def record_activation(self, world):
+        last_auto = self.state["last_auto"].copy()
+        last_auto.setdefault(world, time.time())
+        self.update(active=world, last_auto=last_auto)
+
+    def restore(self, world, kind, name):
+        if kind not in ("autosave", "checkpoint"):
+            raise PanelError("Выбери автосейв или чекпоинт.")
+        source = self.lookup(world, kind, name)
+        destination = self.world_save(world)
+        if destination.is_symlink() or not destination.is_file():
+            raise PanelError("Мир отсутствует.")
+        previous = self.state["active"]
+        root = self.world(world)
+        with tempfile.TemporaryDirectory(prefix=".restore-", dir=root) as temp:
+            staged = Path(temp) / "world.zip"
+            # Snapshot the selected slot before saving or stopping the running game.
+            copy_save(source, staged)
+            if self.healthy():
+                self.save_to(self.active())
+            rescue = root / "checkpoints" / f"before-restore-{stamp()}.zip"
+            copy_save(destination, rescue)
+            self.stop()
             try:
-                self.start(previous)
-            except (OSError, PanelError) as recovery:
-                self.error = str(recovery)
-                raise PanelError(f"{exc} Не удалось вернуть прежний мир: {recovery}") from exc
-            raise PanelError(f"{exc} Прежний мир снова запущен.") from exc
-        return target.name
+                staged.replace(destination)
+                self.start(destination)
+                self.record_activation(world)
+            except (OSError, PanelError) as exc:
+                self.stop()
+                copy_save(rescue, destination)
+                self.resume(previous, exc)
+        return world
+
+    def change_password(self, password):
+        if not isinstance(password, str) or len(password) > 128 or (
+                password and (not password.isprintable() or not password.strip())):
+            raise PanelError("Пароль должен содержать до 128 печатных символов.")
+        settings = json.loads(self.settings.read_text())
+        if settings.get("game_password", "") == password:
+            return
+        if not self.healthy():
+            write_json(self.settings, settings | {"game_password": password}, private=True)
+            return
+        self.save_to(self.active())
+        self.stop()
+        try:
+            write_json(self.settings, settings | {"game_password": password}, private=True)
+            self.start(self.active())
+        except (OSError, PanelError) as exc:
+            self.stop()
+            write_json(self.settings, settings, private=True)
+            self.resume(self.state["active"], exc)
 
     def schedule(self, interval, keep):
         if type(interval) is not int or not 0 <= interval <= 10080:
             raise PanelError("Интервал должен быть от 0 до 10 080 минут.")
         if type(keep) is not int or not 1 <= keep <= 100:
             raise PanelError("Число копий должно быть от 1 до 100.")
-        self.update(interval=interval, keep=keep, last_auto=time.time())
+        self.update(interval=interval, keep=keep, last_auto={world: time.time() for world in self.world_names()})
 
     def maintain(self):
         if not self.healthy():
@@ -311,13 +444,19 @@ class Game:
                 return
             self.next_retry = time.monotonic() + 15
             self.start(self.active())
+        world = self.state["active"]
         interval = self.state["interval"]
-        if not interval or time.time() < (self.state["last_auto"] or 0) + 60 * interval:
+        if not interval:
             return
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        self.save_to(self.backups / f".auto-{stamp}-{secrets.token_hex(3)}.zip")
-        self.update(last_auto=time.time())
-        automatic = [path for path in self.files(self.backups) if path.name.startswith(".auto-")]
+        if world not in self.state["last_auto"]:
+            self.record_activation(world)
+            return
+        if time.time() < self.state["last_auto"][world] + 60 * interval:
+            return
+        folder = self.world(world) / "checkpoints"
+        self.save_to(folder / f".auto-{stamp()}.zip")
+        self.update(last_auto=self.state["last_auto"] | {world: time.time()})
+        automatic = [path for path in self.files(folder) if path.name.startswith(".auto-")]
         for path in automatic[self.state["keep"]:]:
             path.unlink()
 
@@ -327,10 +466,18 @@ class Game:
             return {"name": path.name, "bytes": stat.st_size, "modified": stat.st_mtime,
                     "automatic": path.name.startswith(".auto-")}
 
+        worlds = []
+        for name in self.world_names():
+            path = self.world_save(name)
+            worlds.append({
+                "name": name, "save": info(path),
+                "autosaves": [info(p) for p in self.files(path.parent) if AUTOSAVE.fullmatch(p.name)],
+                "checkpoints": [info(p) for p in self.files(path.parent.parent / "checkpoints")],
+            })
         return {
-            "online": self.healthy(), "error": self.error,
-            **self.state, "worlds": [info(path) for path in self.files(self.saves)],
-            "backups": [info(path) for path in self.files(self.backups)],
+            "online": self.healthy(), "error": self.error, "active": self.state["active"],
+            "interval": self.state["interval"], "keep": self.state["keep"], "worlds": worlds,
+            "passwordSet": bool(json.loads(self.settings.read_text()).get("game_password")),
         }
 
 
@@ -397,12 +544,13 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/download":
                 query = parse_qs(url.query)
                 with game.lock:
-                    path = game.lookup(query.get("kind", [None])[0], query.get("name", [None])[0])
+                    path = game.lookup(*(query.get(key, [None])[0] for key in ("world", "kind", "name")))
                     archive = path.open("rb")
                 with archive:
                     size = os.fstat(archive.fileno()).st_size
+                    filename = query["world"][0] + ".zip" if query["kind"][0] == "world" else path.name
                     self.send_content(200, "application/zip", size, {
-                        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(path.name)}",
+                        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
                     })
                     shutil.copyfileobj(archive, self.wfile)
             else:
@@ -433,11 +581,17 @@ class Handler(BaseHTTPRequestHandler):
                     raise PanelError("Панель выключается.")
                 name = payload.get("name")
                 if self.path == "/api/checkpoint":
-                    message = f"Сохранён чекпоинт {game.checkpoint(name)}."
+                    message = f"Сохранён чекпоинт {game.checkpoint(payload.get('world'), name)}."
                 elif self.path == "/api/create":
-                    message = f"Создан мир {game.create(name).name}."
+                    message = f"Создан мир {game.create(name)}."
                 elif self.path == "/api/switch":
-                    message = f"Загружен мир {game.switch(payload.get('kind'), name)}."
+                    message = f"Загружен мир {game.switch(payload.get('world'))}."
+                elif self.path == "/api/restore":
+                    world = game.restore(payload.get("world"), payload.get("kind"), name)
+                    message = f"Сейв {name} восстановлен в мире {world}."
+                elif self.path == "/api/password":
+                    game.change_password(payload.get("password"))
+                    message = "Игровой пароль обновлён."
                 elif self.path == "/api/schedule":
                     game.schedule(payload.get("interval"), payload.get("keep"))
                     message = "Расписание сохранено."

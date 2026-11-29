@@ -41,39 +41,72 @@ function element(tag, text, className) {
   return result;
 }
 
-function renderFiles(id, files, kind, active) {
-  const list = byId(id);
-  const signature = JSON.stringify([files, active]);
-  if (list.dataset.signature === signature) return;
-  list.dataset.signature = signature;
-  list.replaceChildren();
-  if (!files.length) {
-    list.append(element("li", kind === "world" ? "Миров пока нет" : "Чекпоинтов пока нет", "empty"));
-    return;
+function actionsFor(world, kind, file, active) {
+  const actions = element("div", "", "file-actions");
+  const download = element("a", "Скачать", "download");
+  download.href = "/api/download?" + new URLSearchParams({world, kind, name: file.name});
+  download.setAttribute("aria-label", "Скачать " + (kind === "world" ? world + ".zip" : file.name));
+  actions.append(download);
+  if (kind !== "world" || !active) {
+    const button = element("button", kind === "world" ? "Загрузить мир" : "Восстановить", "outline");
+    button.type = "button";
+    button.addEventListener("click", () => openDialog(kind === "world" ? "switch" : "restore",
+      {world, kind, name: file.name}));
+    actions.append(button);
   }
+  return actions;
+}
+
+function metadataFor(file) {
+  const metadata = element("div", "", "file-meta");
+  metadata.append(element("time", dates.format(file.modified * 1000)), element("span", size(file.bytes)));
+  if (file.automatic) metadata.append(element("span", "Автобэкап"));
+  return metadata;
+}
+
+function fileSection(title, world, kind, files) {
+  const heading = element("h3", title);
+  const list = element("ul", "", "files");
+  list.setAttribute("aria-label", title + " мира " + world);
+  if (!files.length) list.append(element("li", "Пока нет", "empty"));
   for (const file of files) {
     const row = document.createElement("li");
     const details = element("div", "", "file-info");
-    const metadata = element("div", "", "file-meta");
-    const isActive = kind === "world" && file.name === active;
-    details.append(element("span", file.name.replace(/^\.auto-/, "auto-"), "filename"), metadata);
-    metadata.append(element("time", dates.format(file.modified * 1000)), element("span", size(file.bytes)));
-    if (isActive) metadata.append(element("span", "Активный", "active"));
-    else if (file.automatic) metadata.append(element("span", "Автобэкап"));
-    else if (kind === "world" && file.name.startsWith("_autosave")) metadata.append(element("span", "Автосейв игры"));
-    const actions = element("div", "", "file-actions");
-    const download = element("a", "Скачать", "download");
-    download.href = "/api/download?" + new URLSearchParams({kind, name: file.name});
-    download.setAttribute("aria-label", "Скачать " + file.name);
-    actions.append(download);
-    if (!isActive) {
-      const button = element("button", kind === "world" ? "Загрузить" : "Восстановить", "outline");
-      button.type = "button";
-      button.addEventListener("click", () => openDialog("switch", {kind, name: file.name}));
-      actions.append(button);
-    }
-    row.append(details, actions);
+    details.append(element("span", file.name.replace(/^\.auto-/, "auto-"), "filename"), metadataFor(file));
+    row.append(details, actionsFor(world, kind, file));
     list.append(row);
+  }
+  return [heading, list];
+}
+
+function renderWorlds(state) {
+  const list = byId("worlds");
+  const signature = JSON.stringify([state.worlds, state.active, state.online]);
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  const expanded = new Map([...list.children].map(group => [group.dataset.world, group.open]));
+  const changedWorld = list.dataset.active !== state.active;
+  list.dataset.active = state.active;
+  list.replaceChildren();
+  const ordered = [...state.worlds].sort((a, b) => Number(b.name === state.active) - Number(a.name === state.active));
+  for (const world of ordered) {
+    const active = world.name === state.active;
+    const group = element("details", "", "world-group");
+    group.dataset.world = world.name;
+    group.dataset.active = active;
+    group.open = (active && changedWorld) || (expanded.get(world.name) ?? active);
+    const heading = document.createElement("summary");
+    const count = world.checkpoints.length + world.autosaves.length;
+    heading.append(element("strong", world.name),
+      element("span", active ? "Активный мир" : "Сохранений: " + count));
+    const body = element("div", "", "world-body");
+    const main = element("div", "", "world-main");
+    main.append(metadataFor(world.save), actionsFor(world.name, "world", world.save, active && state.online));
+    body.append(main,
+      ...fileSection("Чекпоинты", world.name, "checkpoint", world.checkpoints),
+      ...fileSection("Автосейвы Factorio", world.name, "autosave", world.autosaves));
+    group.append(heading, body);
+    list.append(group);
   }
 }
 
@@ -84,6 +117,9 @@ function syncControls() {
   byId("interval").disabled = busy || !byId("enabled").checked;
   byId("keep").disabled = busy || !byId("enabled").checked;
   scheduleForm.querySelector("button").disabled = busy || !current;
+  byId("clear-password").disabled = busy || !current?.passwordSet;
+  byId("game-password").disabled = busy || !current || byId("clear-password").checked;
+  byId("password-form").querySelector("button").disabled = busy || !current;
   document.querySelectorAll(".file-actions button").forEach(button => { button.disabled = busy; });
 }
 
@@ -93,8 +129,8 @@ function render(state) {
   byId("health").textContent = state.online ? "Сервер запущен" : "Сервер остановлен";
   byId("health").dataset.online = state.online;
   if (state.error) show(state.error, true);
-  renderFiles("worlds", state.worlds, "world", state.online ? state.active : null);
-  renderFiles("backups", state.backups, "backup");
+  renderWorlds(state);
+  byId("password-status").textContent = state.passwordSet ? "Пароль установлен" : "Подключение без пароля";
   if (!scheduleDirty) {
     byId("enabled").checked = state.interval > 0;
     byId("interval").value = state.interval || 60;
@@ -107,10 +143,12 @@ async function change(action, body) {
   if (busy) return;
   busy = true;
   syncControls();
-  show(action === "switch" ? "Сохраняем текущий мир и запускаем выбранный…" : "Выполняется…");
+  show(["switch", "restore", "password"].includes(action)
+    ? "Сохраняем игру и перезапускаем сервер…" : "Выполняется…");
   try {
     const result = await request("/api/" + action, body);
     if (action === "schedule") scheduleDirty = false;
+    if (action === "password") byId("password-form").reset();
     render(result.state);
     show(result.message);
   } catch (error) {
@@ -122,17 +160,20 @@ async function change(action, body) {
 }
 
 function openDialog(action, target) {
-  confirmation = {action, target};
-  const switching = action === "switch";
+  confirmation = {action, target, world: current.active};
+  const switching = action === "switch" || action === "restore";
   const labels = {
     checkpoint: "Сделать чекпоинт",
     create: "Создать мир",
-    switch: target?.kind === "backup" ? "Восстановить чекпоинт" : "Загрузить мир",
+    switch: "Загрузить мир",
+    restore: target?.kind === "autosave" ? "Восстановить автосейв" : "Восстановить чекпоинт",
   };
   byId("dialog-title").textContent = labels[action];
   byId("confirm").textContent = labels[action];
   byId("dialog-detail").textContent = switching
-    ? target.name + " · Текущий мир сохранится. Подключённые игроки будут отключены."
+    ? (action === "restore"
+      ? target.name + " → " + target.world + ". Панель сохранит чекпоинт перед восстановлением."
+      : target.world + ". Текущий мир сохранится перед переключением.") + " Игрокам нужно будет подключиться заново."
     : "Используй латинские буквы, цифры, дефис или подчёркивание.";
   nameInput.hidden = switching;
   nameInput.required = !switching;
@@ -150,7 +191,7 @@ byId("dialog-form").addEventListener("submit", event => {
   if (event.submitter?.value === "cancel") return;
   event.preventDefault();
   dialog.close();
-  change(confirmation.action, confirmation.target || {name: nameInput.value});
+  change(confirmation.action, confirmation.target || {name: nameInput.value, world: confirmation.world});
 });
 scheduleForm.addEventListener("input", () => {
   scheduleDirty = true;
@@ -160,6 +201,13 @@ scheduleForm.addEventListener("submit", event => {
   event.preventDefault();
   change("schedule", {interval: byId("enabled").checked ? Number(byId("interval").value) : 0,
     keep: Number(byId("keep").value)});
+});
+
+byId("clear-password").addEventListener("change", syncControls);
+byId("password-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const password = byId("clear-password").checked ? "" : byId("game-password").value;
+  change("password", {password});
 });
 
 async function refresh() {
