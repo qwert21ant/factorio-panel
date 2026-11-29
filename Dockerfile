@@ -6,7 +6,7 @@ RUN apt-get update \
     && install -d -o 845 -g 845 /factorio
 
 WORKDIR /app
-COPY panel.py .
-COPY static/ static/
+COPY --chown=845:845 panel.py .
+COPY --chown=845:845 static/ static/
 USER 845:845
 ENTRYPOINT ["python3", "-u", "/app/panel.py"]
