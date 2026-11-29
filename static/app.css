@@ -108,3 +108,4 @@ dialog label[hidden] { display: none; }
 .agent-row { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; border-top: 1px solid var(--line); padding-top: 10px; }
 .agent-mode { color: var(--muted); font-size: 13px; }
 .agent-toggle[aria-checked="true"] { color: var(--mint); border-color: var(--mint); }
+.mcp-address { color: var(--muted); font: 13px var(--mono); overflow-wrap: anywhere; }

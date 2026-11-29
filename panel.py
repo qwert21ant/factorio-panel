@@ -23,6 +23,8 @@ ROOT = Path("/factorio")
 INSTALL = Path("/opt/factorio")
 BINARY = INSTALL / "bin/x64/factorio"
 STATIC = Path(__file__).with_name("static")
+MCP_PYTHON = "/mcp-runtime/.venv/bin/python"
+MCP_PORT = 8081
 AGENT_MOD = Path(__file__).with_name("factorio-mcp_0.2.22.zip")
 RCON_PORT = 27015
 SAVE_TIMEOUT = 90
@@ -114,6 +116,7 @@ class Game:
         self.lock = threading.RLock()
         self.process = None
         self.agent_profile = None
+        self.mcp_process = None
         self.error = ""
         self.next_retry = 0
         self.worlds = ROOT / "worlds"
@@ -134,6 +137,10 @@ class Game:
         self.rcon_password = self.config / "rconpw"
         if not self.rcon_password.exists():
             self.rcon_password.write_text(secrets.token_hex(24))
+        token = self.config / "mcp-token"
+        if not token.exists():
+            with os.fdopen(os.open(token, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as secret:
+                secret.write(secrets.token_urlsafe(32) + "\n")
         if not (self.mods / "mod-list.json").exists():
             write_json(self.mods / "mod-list.json", {
                 "mods": [{"name": name, "enabled": True} for name in DLC],
@@ -229,6 +236,7 @@ class Game:
         return mods, settings
 
     def start(self, path, agent=None):
+        self.stop()
         if not is_save(path):
             raise PanelError(f"Не удалось прочитать {path.name}. Выбери другой сейв.")
         config = self.config / "panel-factorio.ini"
@@ -250,14 +258,48 @@ class Game:
         while time.monotonic() < deadline and self.healthy() and not STOPPING.is_set():
             try:
                 self.command("/time")
-                self.error = ""
-                return
             except (OSError, PanelError):
                 time.sleep(0.5)
+            else:
+                if enabled:
+                    try:
+                        self.start_mcp()
+                    except (OSError, PanelError):
+                        self.stop()
+                        raise
+                self.error = ""
+                return
         self.stop()
         raise PanelError(f"Factorio не загрузил {path.name}. Подробности в журнале Docker.")
 
+    def start_mcp(self):
+        self.mcp_process = subprocess.Popen(
+            [MCP_PYTHON, "-u", "/app/mcp_http.py"], stdin=subprocess.DEVNULL)
+        deadline = time.monotonic() + 10
+        while self.mcp_process.poll() is None and time.monotonic() < deadline and not STOPPING.is_set():
+            try:
+                with socket.create_connection(("127.0.0.1", MCP_PORT), timeout=0.5):
+                    return
+            except OSError:
+                time.sleep(0.2)
+        self.stop_mcp()
+        raise PanelError("Не удалось запустить MCP по HTTP. Проверь журнал Docker.")
+
+    def mcp_healthy(self):
+        return self.mcp_process is not None and self.mcp_process.poll() is None
+
+    def stop_mcp(self):
+        if self.mcp_healthy():
+            self.mcp_process.terminate()
+            try:
+                self.mcp_process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                self.mcp_process.kill()
+                self.mcp_process.wait()
+        self.mcp_process = None
+
     def stop(self):
+        self.stop_mcp()
         if self.healthy():
             self.process.send_signal(signal.SIGINT)
             try:
@@ -455,6 +497,8 @@ class Game:
             self.next_retry = time.monotonic() + 15
             self.start(self.active())
         world = self.state["active"]
+        if self.agent_enabled(world) and not self.mcp_healthy():
+            self.start_mcp()
         interval = self.state["interval"]
         if not interval:
             return
@@ -487,6 +531,8 @@ class Game:
         return {
             "online": self.healthy(), "error": self.error, "active": self.state["active"],
             "interval": self.state["interval"], "keep": self.state["keep"], "worlds": worlds,
+            "mcpUrl": (f"http://{os.environ.get('MCP_BIND', '127.0.0.1')}:"
+                       f"{os.environ.get('MCP_PORT', '8081')}/mcp") if self.mcp_healthy() else None,
             "passwordSet": bool(json.loads(self.settings.read_text()).get("game_password")),
         }
 

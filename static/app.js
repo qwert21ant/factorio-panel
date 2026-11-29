@@ -89,7 +89,7 @@ function fileSection(title, world, kind, files) {
 
 function renderWorlds(state) {
   const list = byId("worlds");
-  const signature = JSON.stringify([state.worlds, state.active, state.online]);
+  const signature = JSON.stringify([state.worlds, state.active, state.online, state.mcpUrl]);
   if (list.dataset.signature === signature) return;
   list.dataset.signature = signature;
   const expanded = new Map([...list.children].map(group => [group.dataset.world, group.open]));
@@ -124,6 +124,9 @@ function renderWorlds(state) {
       const mod = element("a", "Скачать мод для клиента", "download");
       mod.href = "/agent-mod.zip";
       agent.append(mod);
+      if (active && state.mcpUrl) {
+        agent.append(element("code", state.mcpUrl, "mcp-address"));
+      }
     }
     body.append(main, agent,
       ...fileSection("Чекпоинты", world.name, "checkpoint", world.checkpoints),

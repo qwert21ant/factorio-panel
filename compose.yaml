@@ -6,8 +6,11 @@ services:
     stop_grace_period: 4m
     ports:
       - "127.0.0.1:${PANEL_PORT:-8080}:8080/tcp"
+      - "${MCP_BIND:-127.0.0.1}:${MCP_PORT:-8081}:8081/tcp"
       - "${GAME_BIND:-0.0.0.0}:${GAME_PORT:-34197}:34197/udp"
     environment:
+      MCP_BIND: "${MCP_BIND:-127.0.0.1}"
+      MCP_PORT: "${MCP_PORT:-8081}"
       PANEL_PASSWORD: "${PANEL_PASSWORD:?Set PANEL_PASSWORD in .env}"
     volumes:
       - "${FACTORIO_DATA:-factorio-data}:/factorio"
