@@ -131,6 +131,12 @@ function renderWorlds(state) {
     body.append(main, agent,
       ...fileSection("Чекпоинты", world.name, "checkpoint", world.checkpoints),
       ...fileSection("Автосейвы Factorio", world.name, "autosave", world.autosaves));
+    if (!active) {
+      const remove = element("button", "Удалить мир", "outline");
+      remove.type = "button";
+      remove.addEventListener("click", () => openDialog("delete-world", {name: world.name}));
+      body.append(remove);
+    }
     group.append(heading, body);
     list.append(group);
   }
@@ -188,11 +194,12 @@ async function change(action, body) {
 function openDialog(action, target) {
   confirmation = {action, target, world: current.active};
   const switching = action === "switch" || action === "restore";
-  const deleting = action === "delete";
+  const deleting = action === "delete" || action === "delete-world";
   const needsName = !switching && !deleting && action !== "agent";
   const labels = {
     checkpoint: "Сделать чекпоинт",
     create: "Создать мир",
+    "delete-world": "Удалить мир полностью",
     agent: target?.enabled ? "Включить агента MCP" : "Выключить агента MCP",
     delete: target?.kind === "autosave" ? "Удалить автосейв" : "Удалить чекпоинт",
     switch: "Загрузить мир",
@@ -214,6 +221,12 @@ function openDialog(action, target) {
     byId("dialog-detail").textContent = target.world + ". " + details +
       (target.active ? " Игра сохранится и перезапустится." : " Настройка применится при загрузке мира.");
   }
+  if (action === "delete-world") {
+    byId("dialog-detail").textContent = "Мир " + target.name + ", его чекпоинты и автосейвы будут удалены.";
+  }
+  byId("generation").hidden = action !== "create";
+  byId("seed").value = "";
+  byId("no-enemies").checked = false;
   nameInput.hidden = !needsName;
   nameInput.required = needsName;
   byId("name-label").hidden = !needsName;
@@ -230,6 +243,12 @@ byId("dialog-form").addEventListener("submit", event => {
   if (event.submitter?.value === "cancel") return;
   event.preventDefault();
   dialog.close();
+  if (confirmation.action === "create") {
+    const seed = byId("seed").value;
+    change("create", {name: nameInput.value, seed: seed ? Number(seed) : null,
+      noEnemies: byId("no-enemies").checked});
+    return;
+  }
   change(confirmation.action, confirmation.target || {name: nameInput.value, world: confirmation.world});
 });
 scheduleForm.addEventListener("input", () => {

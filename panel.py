@@ -340,7 +340,27 @@ class Game:
         self.save_to(path)
         return path.name
 
-    def create(self, name):
+    def delete_world(self, name):
+        folder = self.world(name)
+        if name == self.state["active"]:
+            raise PanelError("Сначала загрузи другой мир.")
+        if name not in self.world_names() or folder.is_symlink():
+            raise PanelError("Мир не найден.")
+        with tempfile.TemporaryDirectory(prefix=".delete-", dir=self.worlds) as temp:
+            hidden = Path(temp) / "world"
+            folder.rename(hidden)
+            try:
+                self.update(agent_worlds=[w for w in self.state.get("agent_worlds", []) if w != name],
+                            last_auto={w: t for w, t in self.state["last_auto"].items() if w != name})
+            except Exception:
+                hidden.rename(folder)
+                raise
+
+    def create(self, name, seed=None, no_enemies=False):
+        if seed is not None and (type(seed) is not int or not 0 <= seed <= 4294967295):
+            raise PanelError("Сид должен быть целым числом от 0 до 4294967295.")
+        if type(no_enemies) is not bool:
+            raise PanelError("Некорректная настройка врагов.")
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise PanelError("Имя должно содержать 1–48 латинских букв, цифр, дефисов или подчёркиваний.")
         path = self.world_save(name)
@@ -357,8 +377,16 @@ class Game:
                     "--create", str(staged)]
             for option in ("map-gen-settings", "map-settings"):
                 settings = self.config / f"{option}.json"
+                if option == "map-gen-settings" and no_enemies:
+                    data = json.loads(settings.read_text()) if settings.exists() else {}
+                    data["no_enemies_mode"] = True
+                    data.setdefault("autoplace_controls", {})["enemy-base"] = {"frequency": 0, "size": 0}
+                    settings = work / "generation.json"
+                    write_json(settings, data)
                 if settings.exists():
                     args.extend((f"--{option}", str(settings)))
+            if seed is not None:
+                args.extend(("--map-gen-seed", str(seed)))
             try:
                 subprocess.run(args, check=True, timeout=START_TIMEOUT)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
@@ -645,7 +673,11 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path == "/api/checkpoint":
                     message = f"Сохранён чекпоинт {game.checkpoint(payload.get('world'), name)}."
                 elif self.path == "/api/create":
-                    message = f"Создан мир {game.create(name)}."
+                    world = game.create(name, payload.get("seed"), payload.get("noEnemies", False))
+                    message = f"Создан мир {world}."
+                elif self.path == "/api/delete-world":
+                    game.delete_world(name)
+                    message = f"Мир {name} удалён."
                 elif self.path == "/api/switch":
                     message = f"Загружен мир {game.switch(payload.get('world'))}."
                 elif self.path == "/api/restore":

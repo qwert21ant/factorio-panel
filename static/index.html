@@ -73,6 +73,11 @@
       <p id="dialog-detail" class="hint"></p>
       <label id="name-label" for="name">Имя</label>
       <input id="name" type="text" maxlength="48" pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,47}" autocomplete="off">
+      <div id="generation" hidden>
+        <label for="seed">Сид (пусто — случайный)</label>
+        <input id="seed" type="number" min="0" max="4294967295" step="1">
+        <label><input id="no-enemies" type="checkbox"> Без врагов</label>
+      </div>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="outline" formnovalidate>Отмена</button>
         <button id="confirm" type="submit" value="confirm" class="primary"></button>
