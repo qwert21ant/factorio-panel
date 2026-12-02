@@ -5,28 +5,26 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 845 -g 845 /factorio
 
-FROM base AS agent-mod
-WORKDIR /mod-build
-ADD --checksum=sha256:d7565cf5386048575edb24a405d687195633b90e9a49143b23b7327f81ffdc3b https://codeload.github.com/linsyking/factorio-mcp/tar.gz/044d46c1ea13fc58db5b7325fa2b54af1be168f2 /tmp/factorio-mcp.tar.gz
-RUN tar -xzf /tmp/factorio-mcp.tar.gz --strip-components=2 --wildcards '*/mod/factorio-mcp' \
-    && mv factorio-mcp factorio-mcp_0.2.22 \
-    && for file in LICENSE UPSTREAM.md README.md; do \
-         tar -xOf /tmp/factorio-mcp.tar.gz "factorio-mcp-044d46c1ea13fc58db5b7325fa2b54af1be168f2/$file" > "factorio-mcp_0.2.22/$file" || exit 1; \
-       done \
-    && python3 -m zipfile -c /factorio-mcp_0.2.22.zip factorio-mcp_0.2.22
+FROM node:22-bookworm-slim AS companion
+WORKDIR /companion
+ADD --checksum=sha256:ce6c1e7795f17fc5899f8fe1d8edf79ced7a9fd9c9bf08edf25944d282e3eb5c https://codeload.github.com/qwert21ant/factorio-codex/tar.gz/4373d0019624ee021f5792f3892e27f191bc1b4b /tmp/companion.tar.gz
+RUN tar -xzf /tmp/companion.tar.gz --strip-components=1 \
+    && npm ci --no-audit --no-fund && npm run build && npm prune --omit=dev
 
-FROM base AS mcp-runtime
-COPY --from=ghcr.io/astral-sh/uv:0.9.5 /uv /usr/local/bin/uv
-COPY --from=agent-mod /tmp/factorio-mcp.tar.gz /tmp/factorio-mcp.tar.gz
-WORKDIR /mcp-runtime
-RUN tar -xzf /tmp/factorio-mcp.tar.gz --strip-components=1 \
-    && uv sync --python /usr/bin/python3 --frozen --no-dev --no-editable
+FROM base AS agent-mod
+WORKDIR /package
+COPY --from=companion /companion/mod/agentic-companion agentic-companion_0.39.0
+COPY --from=companion /companion/LICENSE /companion/NOTICE.md agentic-companion_0.39.0/
+RUN python3 -m zipfile -c /agentic-companion_0.39.0.zip agentic-companion_0.39.0
 
 FROM base
 WORKDIR /app
-COPY --from=mcp-runtime /mcp-runtime/.venv /mcp-runtime/.venv
-COPY --from=agent-mod --chown=845:845 /factorio-mcp_0.2.22.zip .
-COPY --chown=845:845 panel.py mcp_http.py .
-COPY --chown=845:845 static/ static/
+COPY --from=companion /usr/local/bin/node /usr/local/bin/node
+COPY --from=companion /companion/node_modules /companion/node_modules
+COPY --from=companion /companion/companion/dist /companion/companion/dist
+COPY --from=companion /companion/companion/package.json /companion/companion/package.json
+COPY --from=agent-mod /agentic-companion_0.39.0.zip .
+COPY panel.py .
+COPY static/ static/
 USER 845:845
 ENTRYPOINT ["python3", "-u", "/app/panel.py"]

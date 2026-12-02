@@ -23,10 +23,10 @@ ROOT = Path("/factorio")
 INSTALL = Path("/opt/factorio")
 BINARY = INSTALL / "bin/x64/factorio"
 STATIC = Path(__file__).with_name("static")
-MCP_PYTHON = "/mcp-runtime/.venv/bin/python"
+MCP_CLI = "/companion/companion/dist/cli.js"
 MCP_PORT = 8081
-AGENT_MOD = Path(__file__).with_name("factorio-mcp_0.2.22.zip")
-RCON_PORT = 27015
+AGENT_MOD = Path(__file__).with_name("agentic-companion_0.39.0.zip")
+RCON_PORT = 19015
 SAVE_TIMEOUT = 90
 START_TIMEOUT = 90
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}")
@@ -223,16 +223,20 @@ class Game:
         self.agent_profile = tempfile.TemporaryDirectory(prefix="factorio-agent-")
         profile = Path(self.agent_profile.name)
         mods = profile / "mods"
-        shutil.copytree(self.mods, mods, ignore=shutil.ignore_patterns("factorio-mcp", "factorio-mcp_*"))
+        shutil.copytree(self.mods, mods, ignore=shutil.ignore_patterns("factorio-mcp", "factorio-mcp_*", "agentic-companion", "agentic-companion_*"))
         shutil.copyfile(AGENT_MOD, mods / AGENT_MOD.name)
         modlist = json.loads((mods / "mod-list.json").read_text())
-        modlist["mods"] = [mod for mod in modlist["mods"] if mod["name"] != "factorio-mcp"]
-        modlist["mods"].append({"name": "factorio-mcp", "enabled": True})
+        modlist["mods"] = [mod for mod in modlist["mods"] if mod["name"] not in ("factorio-mcp", "agentic-companion")]
+        modlist["mods"].append({"name": "agentic-companion", "enabled": True})
         write_json(mods / "mod-list.json", modlist)
         settings = profile / "server-settings.json"
         base = json.loads(self.settings.read_text())
         commands = "admins-only" if base.get("allow_commands") == "false" else base.get("allow_commands", "admins-only")
         write_json(settings, base | {"auto_pause": False, "allow_commands": commands}, private=True)
+        write_json(profile / "companion.json", {
+            "factorioUserDir": str(ROOT),
+            "rcon": {"host": "127.0.0.1", "port": RCON_PORT, "password": self.rcon_password.read_text().strip()},
+        }, private=True)
         return mods, settings
 
     def start(self, path, agent=None):
@@ -263,6 +267,7 @@ class Game:
             else:
                 if enabled:
                     try:
+                        self.bind_server_body(path.parent.parent)
                         self.start_mcp()
                     except (OSError, PanelError):
                         self.stop()
@@ -272,9 +277,30 @@ class Game:
         self.stop()
         raise PanelError(f"Factorio не загрузил {path.name}. Подробности в журнале Docker.")
 
+    def bind_server_body(self, world):
+        migration = world / "legacy-agent.json"
+        arguments = ""
+        if migration.is_file():
+            previous = json.loads(migration.read_text())
+            if previous.get("surface") != "nauvis":
+                raise PanelError("Для переноса персонажа ожидается поверхность nauvis.")
+            unit, x, y = int(previous["unit"]), float(previous["x"]), float(previous["y"])
+            arguments = f', {unit}, {{x={x}, y={y}}}, "nauvis"'
+        cmd = f'/silent-command rcon.print(remote.call("agentic", "enable_server_body"{arguments}))'
+        # First use of a Lua command may require confirmation from Factorio.
+        result = self.command(cmd).strip() or self.command(cmd).strip()
+        if not result.isdigit():
+            raise PanelError(f"Не удалось привязать серверного персонажа: {result[:300]}")
+
     def start_mcp(self):
         self.mcp_process = subprocess.Popen(
-            [MCP_PYTHON, "-u", "/app/mcp_http.py"], stdin=subprocess.DEVNULL)
+            ["node", MCP_CLI, "serve-http", "--role", "pilot"], stdin=subprocess.DEVNULL,
+            env=os.environ | {
+                "FACTORIO_CODEX_CONFIG": str(Path(self.agent_profile.name) / "companion.json"),
+                "FACTORIO_MCP_TOKEN_FILE": str(self.config / "mcp-token"),
+                "FACTORIO_MCP_HOST": "0.0.0.0",
+                "FACTORIO_MCP_PORT": str(MCP_PORT),
+            })
         deadline = time.monotonic() + 10
         while self.mcp_process.poll() is None and time.monotonic() < deadline and not STOPPING.is_set():
             try:
