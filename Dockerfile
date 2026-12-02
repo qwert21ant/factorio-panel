@@ -7,7 +7,7 @@ RUN apt-get update \
 
 FROM node:22-bookworm-slim AS companion
 WORKDIR /companion
-ADD --checksum=sha256:ce6c1e7795f17fc5899f8fe1d8edf79ced7a9fd9c9bf08edf25944d282e3eb5c https://codeload.github.com/qwert21ant/factorio-codex/tar.gz/4373d0019624ee021f5792f3892e27f191bc1b4b /tmp/companion.tar.gz
+ADD --checksum=sha256:7527237eea889f6de2cd37e4404c3acc6ae863ee7f8c116ddff90508010429ac https://codeload.github.com/qwert21ant/factorio-codex/tar.gz/333af2f357daf2b38167ece078ba812a0a0bac31 /tmp/companion.tar.gz
 RUN tar -xzf /tmp/companion.tar.gz --strip-components=1 \
     && npm ci --no-audit --no-fund && npm run build && npm prune --omit=dev
 
