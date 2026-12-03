@@ -294,12 +294,12 @@ class Game:
 
     def start_mcp(self):
         self.mcp_process = subprocess.Popen(
-            ["node", MCP_CLI, "serve-http", "--role", "pilot"], stdin=subprocess.DEVNULL,
+            ["node", MCP_CLI, "serve-api"], stdin=subprocess.DEVNULL,
             env=os.environ | {
                 "FACTORIO_CODEX_CONFIG": str(Path(self.agent_profile.name) / "companion.json"),
-                "FACTORIO_MCP_TOKEN_FILE": str(self.config / "mcp-token"),
-                "FACTORIO_MCP_HOST": "0.0.0.0",
-                "FACTORIO_MCP_PORT": str(MCP_PORT),
+                "FACTORIO_API_TOKEN_FILE": str(self.config / "mcp-token"),
+                "FACTORIO_API_HOST": "0.0.0.0",
+                "FACTORIO_API_PORT": str(MCP_PORT),
             })
         deadline = time.monotonic() + 10
         while self.mcp_process.poll() is None and time.monotonic() < deadline and not STOPPING.is_set():
@@ -309,7 +309,7 @@ class Game:
             except OSError:
                 time.sleep(0.2)
         self.stop_mcp()
-        raise PanelError("Не удалось запустить MCP по HTTP. Проверь журнал Docker.")
+        raise PanelError("Не удалось запустить игровой HTTP API. Проверь журнал Docker.")
 
     def mcp_healthy(self):
         return self.mcp_process is not None and self.mcp_process.poll() is None
@@ -490,7 +490,7 @@ class Game:
         if self.agent_enabled(world) == enabled:
             return
         if enabled and not AGENT_MOD.is_file():
-            raise PanelError("Мод Factorio MCP недоступен в образе панели.")
+            raise PanelError("Мод agentic-companion недоступен в образе панели.")
 
         active = world == self.state["active"]
         if active and self.healthy():
@@ -585,8 +585,8 @@ class Game:
         return {
             "online": self.healthy(), "error": self.error, "active": self.state["active"],
             "interval": self.state["interval"], "keep": self.state["keep"], "worlds": worlds,
-            "mcpUrl": (f"http://{os.environ.get('MCP_BIND', '127.0.0.1')}:"
-                       f"{os.environ.get('MCP_PORT', '8081')}/mcp") if self.mcp_healthy() else None,
+            "apiUrl": (f"http://{os.environ.get('MCP_BIND', '127.0.0.1')}:"
+                       f"{os.environ.get('MCP_PORT', '8081')}/api/v1") if self.mcp_healthy() else None,
             "passwordSet": bool(json.loads(self.settings.read_text()).get("game_password")),
         }
 
@@ -715,7 +715,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.path == "/api/agent":
                     enabled = payload.get("enabled")
                     game.change_agent(payload.get("world"), enabled)
-                    message = "Мод MCP включён." if enabled else "Мод MCP выключен."
+                    message = "Мод агента включён." if enabled else "Мод агента выключен."
                 elif self.path == "/api/password":
                     game.change_password(payload.get("password"))
                     message = "Игровой пароль обновлён."

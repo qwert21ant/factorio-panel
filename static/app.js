@@ -89,7 +89,7 @@ function fileSection(title, world, kind, files) {
 
 function renderWorlds(state) {
   const list = byId("worlds");
-  const signature = JSON.stringify([state.worlds, state.active, state.online, state.mcpUrl]);
+  const signature = JSON.stringify([state.worlds, state.active, state.online, state.apiUrl]);
   if (list.dataset.signature === signature) return;
   list.dataset.signature = signature;
   const expanded = new Map([...list.children].map(group => [group.dataset.world, group.open]));
@@ -111,7 +111,7 @@ function renderWorlds(state) {
     const main = element("div", "", "world-main");
     main.append(metadataFor(world.save), actionsFor(world.name, "world", world.save, active && state.online));
     const agent = element("div", "", "agent-row");
-    const toggle = element("button", "Агент MCP", "outline agent-toggle");
+    const toggle = element("button", "Агент CLI", "outline agent-toggle");
     toggle.type = "button";
     toggle.setAttribute("role", "switch");
     toggle.setAttribute("aria-checked", String(world.agentEnabled));
@@ -124,8 +124,8 @@ function renderWorlds(state) {
       const mod = element("a", "Скачать мод для клиента", "download");
       mod.href = "/agent-mod.zip";
       agent.append(mod);
-      if (active && state.mcpUrl) {
-        agent.append(element("code", state.mcpUrl, "mcp-address"));
+      if (active && state.apiUrl) {
+        agent.append(element("code", state.apiUrl, "mcp-address"));
       }
     }
     body.append(main, agent,
@@ -200,7 +200,7 @@ function openDialog(action, target) {
     checkpoint: "Сделать чекпоинт",
     create: "Создать мир",
     "delete-world": "Удалить мир полностью",
-    agent: target?.enabled ? "Включить агента MCP" : "Выключить агента MCP",
+    agent: target?.enabled ? "Включить агента CLI" : "Выключить агента CLI",
     delete: target?.kind === "autosave" ? "Удалить автосейв" : "Удалить чекпоинт",
     switch: "Загрузить мир",
     restore: target?.kind === "autosave" ? "Восстановить автосейв" : "Восстановить чекпоинт",
@@ -216,7 +216,7 @@ function openDialog(action, target) {
       : "Используй латинские буквы, цифры, дефис или подчёркивание.";
   if (action === "agent") {
     const details = target.enabled
-      ? "При первом включении панель сохранит чекпоинт. Для входа в этот мир понадобится мод Factorio MCP."
+      ? "При первом включении панель сохранит чекпоинт. Для входа в этот мир понадобится мод agentic-companion."
       : "Персонаж агента и данные мода могут пропасть после сохранения мира без мода.";
     byId("dialog-detail").textContent = target.world + ". " + details +
       (target.active ? " Игра сохранится и перезапустится." : " Настройка применится при загрузке мира.");
